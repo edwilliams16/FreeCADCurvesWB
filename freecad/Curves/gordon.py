@@ -75,6 +75,57 @@ def find(val, array, tol=1e-5):
     return -1
 
 
+def loop_normal(curve, samples=64):
+    """Newell normal of a closed curve: its direction gives the curve's
+    sense of rotation (right-hand rule)."""
+    a, b = curve.FirstParameter, curve.LastParameter
+    pts = [curve.value(a + (b - a) * i / samples) for i in range(samples)]
+    n = FreeCAD.Vector()
+    for i, p in enumerate(pts):
+        q = pts[(i + 1) % samples]
+        n += p.cross(q)
+    return n
+
+
+def reseam_closed_bspline(curve, t, tol=1e-9):
+    """Return a copy of closed BSpline curve that starts (and ends) at parameter t.
+    The geometry is unchanged."""
+    a, b = curve.FirstParameter, curve.LastParameter
+    if abs(t - a) < tol or abs(t - b) < tol:
+        return curve.copy()
+    if curve.isPeriodic():
+        c = curve.copy()
+        c.insertKnot(t, 1, tol)
+        knots = c.getKnots()
+        idx = min(range(len(knots)), key=lambda i: abs(knots[i] - t))
+        c.setOrigin(idx + 1)
+        return c
+    # Closed but clamped curve: concatenate segments [t, b] and [a, t]
+    s1 = curve.copy()
+    s1.segment(t, b)
+    s2 = curve.copy()
+    s2.segment(a, t)
+    s2.increaseDegree(s1.Degree)
+    s1.increaseDegree(s2.Degree)
+    deg = s1.Degree
+    period = b - a
+    poles = s1.getPoles() + s2.getPoles()[1:]
+    weights = s1.getWeights() + s2.getWeights()[1:]
+    knots = s1.getKnots() + [k + period for k in s2.getKnots()[1:]]
+    m1 = s1.getMultiplicities()
+    m2 = s2.getMultiplicities()
+    mults = m1[:-1] + [deg] + m2[1:]
+    c = Part.BSplineCurve()
+    c.buildFromPolesMultsKnots(poles, mults, knots, False, deg, weights)
+    # the junction (old seam) is usually smooth: try to remove the extra knots
+    j = len(m1)
+    try:
+        c.removeKnot(j, 1, tol * 1e3)
+    except Exception:
+        pass
+    return c
+
+
 class GordonSurfaceBuilder(object):
     """Build a Gordon surface from a network of curves"""
 
@@ -306,6 +357,7 @@ class InterpolateCurveNetwork(object):
         if tol2 > 0.0:
             self.par_tolerance = tol2
         self.max_ctrl_pts = 80
+        self.closed_dir = None
         self.has_performed = False
         if (len(profiles) < 2) or (len(guides) < 2):
             self.error("Not enough guides or profiles")
@@ -437,7 +489,57 @@ class InterpolateCurveNetwork(object):
         self.guides = sorterObj.guides
         return intersection_params_u, intersection_params_v
 
+    def prepare_closed_network(self):
+        """Handle networks where one family of curves is closed.
+        The Gordon algorithm (TiGL) expects that:
+        - all closed curves start and end on the same curve of the other family (the seam)
+        - this seam curve is the first one of its family, and a copy of it is the last one
+        - all closed curves have the same sense of rotation
+        This method enforces these conditions.
+        Sets self.closed_dir to None, "profiles" or "guides"."""
+        self.closed_dir = None
+        profiles_closed = all([c.isClosed() for c in self.profiles])
+        guides_closed = all([c.isClosed() for c in self.guides])
+        if profiles_closed and guides_closed:
+            self.error("Gordon surface: networks where both profiles and guides are closed are not supported")
+            return
+        if profiles_closed:
+            closed, opened = self.profiles, self.guides
+            self.closed_dir = "profiles"
+        elif guides_closed:
+            closed, opened = self.guides, self.profiles
+            self.closed_dir = "guides"
+        else:
+            return
+        debug("Closed network: closed curves are the {}".format(self.closed_dir))
+        # Keep the user's seam if all closed curves start on the same open curve
+        start_pts = [Part.Vertex(c.value(c.FirstParameter)) for c in closed]
+        open_shapes = [c.toShape() for c in opened]
+
+        def seam_dist(edge):
+            return sum([edge.distToShape(v)[0] for v in start_pts])
+
+        seam_idx = min(range(len(opened)), key=lambda i: seam_dist(open_shapes[i]))
+        seam = opened[seam_idx]
+        seam_edge = open_shapes[seam_idx]
+        # Same sense of rotation for all closed curves
+        ref_normal = loop_normal(closed[0])
+        for i in range(1, len(closed)):
+            if loop_normal(closed[i]).dot(ref_normal) < 0:
+                debug("Reversing closed curve #{}".format(i))
+                closed[i].reverse()
+        # Move the seam of every closed curve onto the seam curve
+        for i in range(len(closed)):
+            d, pts, info = closed[i].toShape().distToShape(seam_edge)
+            t = closed[i].parameter(pts[0][0])
+            closed[i] = reseam_closed_bspline(closed[i], t)
+        # The seam curve becomes the first and the last open curve
+        opened.pop(seam_idx)
+        opened.insert(0, seam)
+        opened.append(seam.copy())
+
     def make_curves_compatible(self):
+        self.prepare_closed_network()
         #  reparametrize into [0,1]
         bsa = BSplineAlgorithms()
         for c in self.profiles:
@@ -452,6 +554,15 @@ class InterpolateCurveNetwork(object):
         intersection_params_u = [[0] * nGuides for k in range(nProfiles)]  # (0, nProfiles - 1, 0, nGuides - 1);
         intersection_params_v = [[0] * nGuides for k in range(nProfiles)]  # (0, nProfiles - 1, 0, nGuides - 1);
         self.compute_intersections(intersection_params_u, intersection_params_v)
+        # closed curves start on the first curve of the other family
+        # and end on its copy, the last curve
+        if self.closed_dir == "profiles":
+            for row in intersection_params_u:
+                row[0] = 0.0
+                row[-1] = 1.0
+        elif self.closed_dir == "guides":
+            intersection_params_v[0] = [0.0] * nGuides
+            intersection_params_v[-1] = [1.0] * nGuides
         debug("------make_curves_compatible------")
         debug("intersection_params_u\n{}".format(str(intersection_params_u)))
         debug("intersection_params_v\n{}".format(str(intersection_params_v)))

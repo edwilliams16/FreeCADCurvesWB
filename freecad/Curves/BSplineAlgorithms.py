@@ -258,14 +258,17 @@ class BSplineAlgorithms(object):
         return -1
 
     def clampBSpline(self, curve):
-        """If curve is periodic, it is trimmed to First / Last Parameters"""
+        """If curve is periodic, it is converted to a clamped (non-periodic)
+        curve with the same geometry and parameter range"""
         if not curve.isPeriodic():
             return
-        # curve.setNotPeriodic()
-        curve.trim(curve.FirstParameter, curve.LastParameter)
-        # TODO is the code below really needed in FreCAD ?
-        # Handle(Geom_Curve) c = new Geom_TrimmedCurve(curve, curve->FirstParameter(), curve->LastParameter());
-        # curve = GeomConvert::CurveToBSplineCurve(c);
+        # trim() keeps a periodic curve periodic,
+        # whereas the C++ code (Geom_TrimmedCurve + GeomConvert) clamps it.
+        # setNotPeriodic() leaves an unclamped knot vector that extends
+        # beyond the parameter range: segment() clamps it.
+        first, last = curve.FirstParameter, curve.LastParameter
+        curve.setNotPeriodic()
+        curve.segment(first, last)
 
     def makeGeometryCompatibleImpl(self, splines_vector, par_tolerance):
         """Modify all the splines, so that they have the same knots / mults"""
@@ -538,7 +541,8 @@ class BSplineAlgorithms(object):
         # makeClosed = False
 
         skinnedSurface = Part.BSplineSurface()
-        skinnedSurface.buildFromPolesMultsKnots(cpSurf, multsU, multsV, knotsU, knotsV, firstCurve.isPeriodic(), makeClosed, degreeU, degreeV)
+        # the interpolated V curves were clamped by clampBSpline
+        skinnedSurface.buildFromPolesMultsKnots(cpSurf, multsU, multsV, knotsU, knotsV, firstCurve.isPeriodic(), False, degreeU, degreeV)
 
         return skinnedSurface
 

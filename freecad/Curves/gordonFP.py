@@ -117,14 +117,8 @@ class gordonFP:
         guide_curves = [e.Curve.toBSpline(e.FirstParameter, e.LastParameter) for e in guides]
         profile_curves = [e.Curve.toBSpline(e.FirstParameter, e.LastParameter) for e in profiles]
         debug("%d guides / %d profiles" % (len(guide_curves), len(profile_curves)))
-        guides_closed = all([c.isClosed() for c in guide_curves])
-        profile_closed = all([c.isClosed() for c in profile_curves])
-        if guides_closed:
-            debug("All guides are closed")
-            # profile_curves.append(profile_curves[0])
-        if profile_closed:
-            debug("All profiles are closed")
-            # guide_curves.append(guide_curves[0])
+        # Networks where one family of curves is closed are handled
+        # in InterpolateCurveNetwork.prepare_closed_network()
         # create the gordon surface
         gordon_surf = InterpolateCurveNetwork(profile_curves, guide_curves, obj.Tol3D, obj.Tol2D)
         gordon_surf.max_ctrl_pts = obj.MaxCtrlPts
