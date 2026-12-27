@@ -512,6 +512,12 @@ class InterpolateCurveNetwork(object):
         else:
             return
         debug("Closed network: closed curves are the {}".format(self.closed_dir))
+        if len(opened) < 3:
+            # periodic interpolation through 2 curves is linear:
+            # the surface has a tangent discontinuity along both of them
+            warn("Gordon surface: only {} open curves cross the closed curves. "
+                 "The surface will have tangent discontinuities (C0) along them. "
+                 "Use at least 3 open curves for a smooth closed surface.\n".format(len(opened)))
         # Keep the user's seam if all closed curves start on the same open curve
         start_pts = [Part.Vertex(c.value(c.FirstParameter)) for c in closed]
         open_shapes = [c.toShape() for c in opened]
